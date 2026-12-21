@@ -1,0 +1,8 @@
+{
+  "tailnet.title.button": "Tailnet",
+  "tailnet.screen.title": "Tailnet Servers",
+  "tailnet.settings.title": "Tailnet Settings",
+  "tailnet.profile.edit.title": "Edit Tailnet Profile",
+  "tailnet.add_port.title": "Add Server / Custom Port",
+  "tailnet.authkey.title": "Sign In With Auth Key"
+}

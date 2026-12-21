@@ -1,0 +1,12 @@
+.gradle/
+build/
+*/build/
+tailnet-helper/dist/
+tailnet-helper/tailnet-helper*
+tailnet-helper/go.sum
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+.idea/
+*.iml
+run/
+.DS_Store

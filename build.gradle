@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+subprojects {
+    group = rootProject.maven_group
+    version = rootProject.mod_version
+
+    repositories {
+        mavenCentral()
+        maven {
+            name = 'Terraformers'
+            url = 'https://maven.terraformersmc.com/releases/'
+        }
+        maven {
+            name = 'SimpleVoiceChat'
+            url = 'https://maven.maxhenkel.de/repository/public'
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = Integer.parseInt(rootProject.java_version)
+    }
+}

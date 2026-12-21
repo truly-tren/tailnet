@@ -1,0 +1,8 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+Tailnet is licensed under the GNU Affero General Public License v3.0 only.
+Full official license text: https://www.gnu.org/licenses/agpl-3.0.txt
+
+Before publishing a release archive or source tarball, you may replace this file
+with the full verbatim copy of AGPL-3.0-only from gnu.org (for Arch Linux:
+`curl -sSL https://www.gnu.org/licenses/agpl-3.0.txt -o LICENSE`).
