@@ -46,7 +46,10 @@ public final class TailnetStatus {
             String curAddr,
             String relay,
             String os,
-            boolean expired
+            boolean expired,
+            long keyExpiryEpochSec,
+            boolean allPortsAllowed,
+            List<Integer> allowedTcpPorts
     ) {
         public String preferredAddress() {
             if (ips != null) {
@@ -71,6 +74,26 @@ public final class TailnetStatus {
                 return dot > 0 ? dnsName.substring(0, dot) : dnsName;
             }
             return preferredAddress();
+        }
+
+        /**
+         * Returns the text to display inside dark-gray parentheses left of the ping bars,
+         * e.g. "14d left", "5h left", or "Expired". Returns empty string when there is no expiry.
+         */
+        public String formatExpiryText(long nowEpochSec) {
+            if (keyExpiryEpochSec <= 0L) {
+                return expired ? "Expired" : "";
+            }
+            long remaining = keyExpiryEpochSec - nowEpochSec;
+            if (expired || remaining <= 0L) {
+                return "Expired";
+            }
+            if (remaining >= 86_400L) {
+                long days = remaining / 86_400L;
+                return days + "d left";
+            }
+            long hours = Math.max(1L, remaining / 3_600L);
+            return hours + "h left";
         }
     }
 

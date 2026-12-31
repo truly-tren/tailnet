@@ -151,6 +151,21 @@ public final class HelperClient implements Closeable {
         sendCommand(req, 12_000);
     }
 
+    public void exposeTcp(int listenPort, String targetAddr) throws IOException {
+        JsonObject req = new JsonObject();
+        req.addProperty("op", "expose_tcp");
+        req.addProperty("listenPort", listenPort);
+        req.addProperty("targetAddr", targetAddr);
+        sendCommand(req, 12_000);
+    }
+
+    public void unexposeTcp(int listenPort) throws IOException {
+        JsonObject req = new JsonObject();
+        req.addProperty("op", "unexpose_tcp");
+        req.addProperty("listenPort", listenPort);
+        sendCommand(req, 8_000);
+    }
+
     public Snapshot fetchStatus() throws IOException {
         JsonObject req = new JsonObject();
         req.addProperty("op", "status");
@@ -280,6 +295,20 @@ public final class HelperClient implements Closeable {
                 if (el.isJsonPrimitive()) ips.add(el.getAsString());
             }
         }
+        List<Integer> allowedPorts = new ArrayList<>();
+        if (p.has("allowedTcpPorts") && p.get("allowedTcpPorts").isJsonArray()) {
+            for (JsonElement el : p.getAsJsonArray("allowedTcpPorts")) {
+                if (el.isJsonPrimitive()) {
+                    try {
+                        allowedPorts.add(el.getAsInt());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        long keyExpiry = p.has("keyExpiryEpochSec") && p.get("keyExpiryEpochSec").isJsonPrimitive()
+                ? p.get("keyExpiryEpochSec").getAsLong() : 0L;
+        boolean allPorts = !p.has("allPortsAllowed") || p.get("allPortsAllowed").getAsBoolean();
         return new PeerInfo(
                 getStr(p, "id"),
                 getStr(p, "hostName"),
@@ -290,7 +319,10 @@ public final class HelperClient implements Closeable {
                 getStr(p, "curAddr"),
                 getStr(p, "relay"),
                 getStr(p, "os"),
-                p.has("expired") && p.get("expired").getAsBoolean()
+                p.has("expired") && p.get("expired").getAsBoolean(),
+                keyExpiry,
+                allPorts,
+                allowedPorts
         );
     }
 

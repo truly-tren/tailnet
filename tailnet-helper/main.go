@@ -57,6 +57,8 @@ type request struct {
 	AuthKey     string `json:"authKey,omitempty"`
 	Addr        string `json:"addr,omitempty"`
 	Interactive bool   `json:"interactive,omitempty"`
+	ListenPort  int    `json:"listenPort,omitempty"`
+	TargetAddr  string `json:"targetAddr,omitempty"`
 }
 
 type response struct {
@@ -80,16 +82,19 @@ type statusSnapshot struct {
 }
 
 type peerEntry struct {
-	ID      string   `json:"id"`
-	Host    string   `json:"hostName"`
-	DNSName string   `json:"dnsName"`
-	IPs     []string `json:"ips"`
-	Online  bool     `json:"online"`
-	Direct  bool     `json:"direct"`
-	CurAddr string   `json:"curAddr,omitempty"`
-	Relay   string   `json:"relay,omitempty"`
-	OS      string   `json:"os,omitempty"`
-	Expired bool     `json:"expired"`
+	ID                string   `json:"id"`
+	Host              string   `json:"hostName"`
+	DNSName           string   `json:"dnsName"`
+	IPs               []string `json:"ips"`
+	Online            bool     `json:"online"`
+	Direct            bool     `json:"direct"`
+	CurAddr           string   `json:"curAddr,omitempty"`
+	Relay             string   `json:"relay,omitempty"`
+	OS                string   `json:"os,omitempty"`
+	Expired           bool     `json:"expired"`
+	KeyExpiryEpochSec int64    `json:"keyExpiryEpochSec"`
+	AllPortsAllowed   bool     `json:"allPortsAllowed"`
+	AllowedTcpPorts   []int    `json:"allowedTcpPorts,omitempty"`
 }
 
 type daemon struct {
@@ -102,6 +107,7 @@ type daemon struct {
 	localClient *local.Client
 	watchCancel context.CancelFunc
 	hadState    bool
+	exposed     map[int]net.Listener
 
 	ctrlMu      sync.Mutex
 	ctrlEnc     *json.Encoder
@@ -275,6 +281,15 @@ func (d *daemon) serveControl(conn net.Conn, br *bufio.Reader) {
 			} else {
 				d.writeReply(req.ID, true, "", st)
 			}
+		case "expose_tcp":
+			if err := d.exposeTCP(req.ListenPort, req.TargetAddr); err != nil {
+				d.writeReply(req.ID, false, err.Error(), nil)
+			} else {
+				d.writeReply(req.ID, true, "", nil)
+			}
+		case "unexpose_tcp":
+			d.unexposeTCP(req.ListenPort)
+			d.writeReply(req.ID, true, "", nil)
 		case "stop":
 			d.writeReply(req.ID, true, "", nil)
 			go d.shutdown()
@@ -339,11 +354,16 @@ func (d *daemon) stopNodeLocked() {
 	d.mu.Lock()
 	wc := d.watchCancel
 	srv := d.server
+	exposed := d.exposed
 	d.watchCancel = nil
 	d.server = nil
 	d.localClient = nil
+	d.exposed = nil
 	d.mu.Unlock()
 
+	for _, ln := range exposed {
+		_ = ln.Close()
+	}
 	if wc != nil {
 		wc()
 	}
@@ -521,14 +541,20 @@ func (d *daemon) fetchStatus() (*statusSnapshot, error) {
 	}
 
 	if st.Self != nil {
+		var selfExp int64
+		if st.Self.KeyExpiry != nil {
+			selfExp = st.Self.KeyExpiry.Unix()
+		}
 		selfEntry := peerEntry{
-			ID:      string(st.Self.ID),
-			Host:    st.Self.HostName,
-			DNSName: strings.TrimSuffix(st.Self.DNSName, "."),
-			IPs:     addrsToStrings(st.Self.TailscaleIPs),
-			Online:  st.Self.Online,
-			OS:      st.Self.OS,
-			Expired: st.Self.Expired || (st.Self.KeyExpiry != nil && now.After(*st.Self.KeyExpiry)),
+			ID:                string(st.Self.ID),
+			Host:              st.Self.HostName,
+			DNSName:           strings.TrimSuffix(st.Self.DNSName, "."),
+			IPs:               addrsToStrings(st.Self.TailscaleIPs),
+			Online:            st.Self.Online,
+			OS:                st.Self.OS,
+			Expired:           st.Self.Expired || (st.Self.KeyExpiry != nil && now.After(*st.Self.KeyExpiry)),
+			KeyExpiryEpochSec: selfExp,
+			AllPortsAllowed:   true,
 		}
 		expired = selfEntry.Expired
 		snap.Self = &selfEntry
@@ -542,20 +568,125 @@ func (d *daemon) fetchStatus() (*statusSnapshot, error) {
 		if p == nil {
 			continue
 		}
+		var peerExp int64
+		if p.KeyExpiry != nil {
+			peerExp = p.KeyExpiry.Unix()
+		}
+		// Tailscale does not expose remote peers' outbound ACL rules or listening ports
+		// in PeerStatus, so default to allPortsAllowed=true (Java side shows :25565 + user custom ports).
 		snap.Peers = append(snap.Peers, peerEntry{
-			ID:      string(p.ID),
-			Host:    p.HostName,
-			DNSName: strings.TrimSuffix(p.DNSName, "."),
-			IPs:     addrsToStrings(p.TailscaleIPs),
-			Online:  p.Online,
-			Direct:  p.CurAddr != "",
-			CurAddr: p.CurAddr,
-			Relay:   p.Relay,
-			OS:      p.OS,
-			Expired: p.Expired || (p.KeyExpiry != nil && now.After(*p.KeyExpiry)),
+			ID:                string(p.ID),
+			Host:              p.HostName,
+			DNSName:           strings.TrimSuffix(p.DNSName, "."),
+			IPs:               addrsToStrings(p.TailscaleIPs),
+			Online:            p.Online,
+			Direct:            p.CurAddr != "",
+			CurAddr:           p.CurAddr,
+			Relay:             p.Relay,
+			OS:                p.OS,
+			Expired:           p.Expired || (p.KeyExpiry != nil && now.After(*p.KeyExpiry)),
+			KeyExpiryEpochSec: peerExp,
+			AllPortsAllowed:   true,
 		})
 	}
 	return snap, nil
+}
+
+func (d *daemon) exposeTCP(listenPort int, targetAddr string) error {
+	if listenPort < 1 || listenPort > 65535 {
+		return errors.New("listenPort must be 1..65535")
+	}
+	target := strings.TrimSpace(targetAddr)
+	if target == "" {
+		return errors.New("targetAddr is required")
+	}
+
+	d.mu.Lock()
+	srv := d.server
+	if srv == nil {
+		d.mu.Unlock()
+		return errors.New("node not running")
+	}
+	if d.exposed == nil {
+		d.exposed = make(map[int]net.Listener)
+	}
+	if old, ok := d.exposed[listenPort]; ok {
+		_ = old.Close()
+		delete(d.exposed, listenPort)
+	}
+	d.mu.Unlock()
+
+	ln, err := srv.Listen("tcp", fmt.Sprintf(":%d", listenPort))
+	if err != nil {
+		return fmt.Errorf("tsnet listen :%d failed: %w", listenPort, err)
+	}
+
+	d.mu.Lock()
+	if d.server != srv {
+		d.mu.Unlock()
+		_ = ln.Close()
+		return errors.New("node restarted while binding listener")
+	}
+	if d.exposed == nil {
+		d.exposed = make(map[int]net.Listener)
+	}
+	d.exposed[listenPort] = ln
+	d.mu.Unlock()
+
+	go func() {
+		for {
+			remote, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go forwardTCP(remote, target)
+		}
+	}()
+	return nil
+}
+
+func (d *daemon) unexposeTCP(listenPort int) {
+	d.mu.Lock()
+	var ln net.Listener
+	if d.exposed != nil {
+		ln = d.exposed[listenPort]
+		delete(d.exposed, listenPort)
+	}
+	d.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+func forwardTCP(remote net.Conn, targetAddr string) {
+	defer remote.Close()
+	localConn, err := net.DialTimeout("tcp", targetAddr, 5*time.Second)
+	if err != nil {
+		return
+	}
+	defer localConn.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		bufPtr := tcpBufPool.Get().(*[]byte)
+		defer tcpBufPool.Put(bufPtr)
+		_, _ = io.CopyBuffer(localConn, remote, *bufPtr)
+		if tc, ok := localConn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		bufPtr := tcpBufPool.Get().(*[]byte)
+		defer tcpBufPool.Put(bufPtr)
+		_, _ = io.CopyBuffer(remote, localConn, *bufPtr)
+		if tc, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	wg.Wait()
 }
 
 func addrsToStrings(addrs []netip.Addr) []string {
