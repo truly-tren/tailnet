@@ -150,6 +150,30 @@ public final class TailnetService implements Closeable {
         return pingCache.get(target.key());
     }
 
+    public void pingTargetAsync(ServerTarget target, Consumer<PingResult> callback) {
+        if (target == null) {
+            return;
+        }
+        if (!target.online()) {
+            PingResult offline = PingResult.offline("Offline");
+            pingCache.put(target.key(), offline);
+            if (callback != null) callback.accept(offline);
+            return;
+        }
+        HelperClient h = helper;
+        if (h == null || !snapshot.isRunning()) {
+            PingResult cached = pingCache.get(target.key());
+            if (callback != null) callback.accept(cached != null ? cached : PingResult.offline("Offline"));
+            return;
+        }
+        TunnelDialer dialer = h.dialer();
+        ioPool.execute(() -> {
+            PingResult result = MinecraftSlpPinger.ping(dialer, target.host(), target.port());
+            pingCache.put(target.key(), result);
+            if (callback != null) callback.accept(result);
+        });
+    }
+
     public void startIfAutoReconnect() {
         TailnetProfile profile = config.getActiveProfile();
         if (profile.isAutoReconnect()) {

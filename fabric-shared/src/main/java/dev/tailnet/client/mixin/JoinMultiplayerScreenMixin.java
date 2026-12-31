@@ -3,14 +3,20 @@ package dev.tailnet.client.mixin;
 
 import dev.tailnet.client.TailnetClientMod;
 import dev.tailnet.client.gui.TailnetEditServerScreen;
-import dev.tailnet.client.gui.TailscaleListAccess;
-import dev.tailnet.client.gui.TailscaleServerEntry;
+import dev.tailnet.client.gui.TailscaleServerData;
 import dev.tailnet.client.gui.TailscaleServersScreen;
+import dev.tailnet.core.TailnetService;
+import dev.tailnet.core.TailnetService.ServerTarget;
+import dev.tailnet.core.proxy.ActiveTunnelSession;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.ServerList;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -21,12 +27,15 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.util.List;
+
 /**
- * Integrates Tailscale Servers cleanly into the vanilla Multiplayer screen:
- * - Shrinks Edit, Delete, Refresh, and Back horizontally in the lower row (308px total)
- *   to accommodate the new "Tailscale Servers" button.
- * - Feeds and refreshes the Tailscale section inside ServerSelectionList.
- * - Wires Join and Edit actions for TailscaleServerEntry rows.
+ * Integrates Tailscale Servers directly into Minecraft's standard {@link ServerList}
+ * so peers show up cleanly in both vanilla and custom Multiplayer UIs (like OneClient):
+ * - Shrinks Edit, Delete, Refresh, and Back horizontally (308px total) to fit "Tailscale Servers".
+ * - Syncs visible Tailscale peers as {@link TailscaleServerData} entries inside {@code servers}.
+ * - Intercepts Join (tunnels over tsnet), Edit (TailnetEditServerScreen with Hide Device),
+ *   and selection state.
  */
 @Mixin(JoinMultiplayerScreen.class)
 public abstract class JoinMultiplayerScreenMixin extends Screen {
@@ -45,6 +54,9 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
     protected ServerSelectionList serverSelectionList;
 
     @Shadow
+    private ServerList servers;
+
+    @Shadow
     private Button joinButton;
 
     @Shadow
@@ -58,6 +70,9 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
 
     @Unique
     private int tailnet$tickCounter = 0;
+
+    @Unique
+    private int tailnet$lastSignature = 0;
 
     protected JoinMultiplayerScreenMixin(Component title) {
         super(title);
@@ -86,10 +101,9 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
         }
 
         this.tailnet$layoutFooterRow();
+        this.tailnet$lastSignature = 0;
         TailnetClientMod.service().refreshStatusAndPingAsync();
-        if (this.serverSelectionList instanceof TailscaleListAccess access) {
-            access.tailnet$refreshTailscaleServers();
-        }
+        this.tailnet$syncServersIntoList(true);
     }
 
     @Inject(method = "repositionElements", at = @At("RETURN"))
@@ -141,17 +155,68 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
     @Inject(method = "tick", at = @At("RETURN"))
     private void tailnet$tickTailscaleList(CallbackInfo ci) {
         tailnet$tickCounter++;
-        if (tailnet$tickCounter % 15 == 0 && this.serverSelectionList instanceof TailscaleListAccess access) {
-            access.tailnet$refreshTailscaleServers();
+        if (tailnet$tickCounter % 15 == 0) {
+            this.tailnet$syncServersIntoList(false);
+        }
+    }
+
+    @Unique
+    private void tailnet$syncServersIntoList(boolean force) {
+        if (this.servers == null || this.serverSelectionList == null) {
+            return;
+        }
+        TailnetService service = TailnetClientMod.service();
+        List<ServerTarget> targets = service.buildServerTargets();
+        int sig = computeSignature(targets);
+        if (!force && sig == this.tailnet$lastSignature) {
+            return;
+        }
+        this.tailnet$lastSignature = sig;
+
+        // Remove previous TailscaleServerData entries while keeping user's regular servers untouched.
+        for (int i = this.servers.size() - 1; i >= 0; i--) {
+            ServerData existing = this.servers.get(i);
+            if (existing instanceof TailscaleServerData) {
+                this.servers.remove(existing);
+            }
+        }
+        for (ServerTarget target : targets) {
+            this.servers.add(new TailscaleServerData(target), false);
+        }
+        this.serverSelectionList.updateOnlineServers(this.servers);
+        this.serverSelectionList.pingVisibleServers();
+    }
+
+    @Inject(method = "join", at = @At("HEAD"), cancellable = true)
+    private void tailnet$joinTailscaleServer(ServerData serverData, CallbackInfo ci) {
+        if (!(serverData instanceof TailscaleServerData tsd)) {
+            return;
+        }
+        ci.cancel();
+        ServerTarget target = tsd.target();
+        if (!target.online() || this.minecraft == null) {
+            return;
+        }
+        try {
+            ActiveTunnelSession.Session session = TailnetClientMod.service().openGameTunnel(target);
+            ServerAddress localAddr = ServerAddress.parseString("127.0.0.1:" + session.tcpProxy().localPort());
+            ServerData connectData = new ServerData(
+                    target.displayName(),
+                    localAddr.getHost() + ":" + localAddr.getPort(),
+                    ServerData.Type.OTHER
+            );
+            connectData.setResourcePackStatus(TailnetEditServerScreen.toVanillaPackStatus(target.packPolicy()));
+            ConnectScreen.startConnecting(this, this.minecraft, localAddr, connectData, false, null);
+        } catch (Exception ignored) {
+            // Logged by TailnetService.
         }
     }
 
     @Inject(method = "onSelectedChange", at = @At("RETURN"))
     private void tailnet$onSelectedChange(CallbackInfo ci) {
-        if (this.serverSelectionList == null) return;
-        ServerSelectionList.Entry selected = this.serverSelectionList.getSelected();
-        if (selected instanceof TailscaleServerEntry entry) {
-            if (this.joinButton != null) this.joinButton.active = entry.target().online();
+        TailscaleServerData tsd = this.tailnet$selectedTailscale();
+        if (tsd != null) {
+            if (this.joinButton != null) this.joinButton.active = tsd.target().online();
             if (this.editButton != null) this.editButton.active = true;
             if (this.deleteButton != null) this.deleteButton.active = false;
         }
@@ -159,20 +224,42 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
 
     @Inject(method = "lambda$init$3", at = @At("HEAD"), cancellable = true)
     private void tailnet$handleEditTailscaleEntry(Button button, CallbackInfo ci) {
-        if (this.serverSelectionList == null) return;
-        ServerSelectionList.Entry selected = this.serverSelectionList.getSelected();
-        if (selected instanceof TailscaleServerEntry entry && this.minecraft != null) {
+        TailscaleServerData tsd = this.tailnet$selectedTailscale();
+        if (tsd != null && this.minecraft != null) {
             this.minecraft.gui.setScreen(new TailnetEditServerScreen(
                     this,
-                    entry.target(),
+                    tsd.target(),
                     () -> {
-                        if (this.serverSelectionList instanceof TailscaleListAccess access) {
-                            access.tailnet$refreshTailscaleServers();
-                        }
+                        this.tailnet$lastSignature = 0;
+                        this.tailnet$syncServersIntoList(true);
                     }
             ));
             ci.cancel();
         }
+    }
+
+    @Unique
+    private TailscaleServerData tailnet$selectedTailscale() {
+        if (this.serverSelectionList == null) return null;
+        ServerSelectionList.Entry selected = this.serverSelectionList.getSelected();
+        if (selected instanceof ServerSelectionList.OnlineServerEntry online
+                && online.getServerData() instanceof TailscaleServerData tsd) {
+            return tsd;
+        }
+        return null;
+    }
+
+    @Unique
+    private static int computeSignature(List<ServerTarget> list) {
+        int h = 1;
+        for (ServerTarget t : list) {
+            h = 31 * h + t.key().hashCode();
+            h = 31 * h + t.displayName().hashCode();
+            h = 31 * h + (t.online() ? 1 : 0);
+            h = 31 * h + t.expiryText().hashCode();
+            h = 31 * h + t.packPolicy().hashCode();
+        }
+        return h;
     }
 
     @Unique

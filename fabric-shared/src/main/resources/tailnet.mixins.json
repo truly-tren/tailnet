@@ -4,7 +4,9 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "JoinMultiplayerScreenMixin",
-    "ServerSelectionListMixin",
+    "ServerListMixin",
+    "ServerStatusPingerMixin",
+    "OnlineServerEntryMixin",
     "WorldOptionsScreenMixin",
     "ChatScreenMixin"
   ],
