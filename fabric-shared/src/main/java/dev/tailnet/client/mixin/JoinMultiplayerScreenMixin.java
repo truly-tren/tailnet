@@ -27,6 +27,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -73,6 +75,9 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
 
     @Unique
     private int tailnet$lastSignature = 0;
+
+    @Unique
+    private int tailnet$lastFooterCount = -1;
 
     protected JoinMultiplayerScreenMixin(Component title) {
         super(title);
@@ -128,33 +133,79 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
             return;
         }
 
-        int totalW = EDIT_W + DELETE_W + REFRESH_W + TAILSCALE_W + BACK_W + ROW_GAP * 4;
-        int x = this.width / 2 - totalW / 2;
         int y = edit.getY();
+        // Collect any extra buttons placed on the same footer row by other mods (e.g., PolyPlus's Sort button).
+        List<Button> extras = new ArrayList<>();
+        for (GuiEventListener child : this.children()) {
+            if (!(child instanceof Button btn)) continue;
+            if (btn == edit || btn == delete || btn == refresh || btn == back || btn == this.tailnet$tailscaleButton) {
+                continue;
+            }
+            if (Math.abs(btn.getY() - y) <= 2) {
+                extras.add(btn);
+            }
+        }
+        extras.sort(Comparator.comparingInt(Button::getX));
 
-        edit.setPosition(x, y);
-        edit.setWidth(EDIT_W);
-        x += EDIT_W + ROW_GAP;
+        List<Button> row = new ArrayList<>(5 + extras.size());
+        row.add(edit);
+        row.add(delete);
+        row.add(refresh);
+        row.add(this.tailnet$tailscaleButton);
+        row.addAll(extras);
+        row.add(back);
+        this.tailnet$lastFooterCount = row.size();
 
-        delete.setPosition(x, y);
-        delete.setWidth(DELETE_W);
-        x += DELETE_W + ROW_GAP;
+        int gaps = ROW_GAP * (row.size() - 1);
+        int maxRowW = Math.min(Math.max(308, this.width - 20), 420);
+        int totalW = 0;
+        List<Integer> widths = new ArrayList<>(row.size());
+        for (Button btn : row) {
+            int w;
+            if (btn == edit) w = EDIT_W;
+            else if (btn == delete) w = DELETE_W;
+            else if (btn == refresh) w = REFRESH_W;
+            else if (btn == this.tailnet$tailscaleButton) w = TAILSCALE_W;
+            else if (btn == back) w = BACK_W;
+            else w = Math.max(40, Math.min(74, this.font.width(btn.getMessage()) + 8));
+            widths.add(w);
+            totalW += w;
+        }
+        if (totalW + gaps > maxRowW && totalW > 0) {
+            int avail = Math.max(row.size() * 24, maxRowW - gaps);
+            int scaledTotal = 0;
+            for (int i = 0; i < widths.size(); i++) {
+                int sw = Math.max(24, (int) Math.floor((double) widths.get(i) * avail / totalW));
+                widths.set(i, sw);
+                scaledTotal += sw;
+            }
+            totalW = scaledTotal;
+        }
 
-        refresh.setPosition(x, y);
-        refresh.setWidth(REFRESH_W);
-        x += REFRESH_W + ROW_GAP;
-
-        this.tailnet$tailscaleButton.setPosition(x, y);
-        this.tailnet$tailscaleButton.setWidth(TAILSCALE_W);
-        x += TAILSCALE_W + ROW_GAP;
-
-        back.setPosition(x, y);
-        back.setWidth(BACK_W);
+        int x = this.width / 2 - (totalW + gaps) / 2;
+        for (int i = 0; i < row.size(); i++) {
+            Button btn = row.get(i);
+            int w = widths.get(i);
+            btn.setPosition(x, y);
+            btn.setWidth(w);
+            x += w + ROW_GAP;
+        }
     }
 
     @Inject(method = "tick", at = @At("RETURN"))
     private void tailnet$tickTailscaleList(CallbackInfo ci) {
         tailnet$tickCounter++;
+        // Re-layout if another mod (e.g., PolyPlus) added/resized a footer button after our init().
+        if (this.tailnet$tailscaleButton != null && this.editButton != null) {
+            int y = this.editButton.getY();
+            int count = 0;
+            for (GuiEventListener child : this.children()) {
+                if (child instanceof Button btn && Math.abs(btn.getY() - y) <= 2) count++;
+            }
+            if (count != this.tailnet$lastFooterCount) {
+                this.tailnet$layoutFooterRow();
+            }
+        }
         if (tailnet$tickCounter % 15 == 0) {
             this.tailnet$syncServersIntoList(false);
         }
