@@ -9,6 +9,7 @@ import dev.tailnet.core.config.TailnetProfile;
 import dev.tailnet.core.ipc.TailnetStatus;
 import dev.tailnet.core.ipc.TunnelDialer;
 import dev.tailnet.core.platform.HelperExtractor;
+import dev.tailnet.core.platform.TailscaleAddressMatcher;
 import dev.tailnet.core.slp.MinecraftSlpPinger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -142,5 +143,17 @@ class ConfigAndProtocolTest {
     void hostPortFormatsIpv6() {
         assertEquals("100.64.0.1:25565", TunnelDialer.formatHostPort("100.64.0.1", 25565));
         assertEquals("[fd7a:115c:a1e0::1]:25565", TunnelDialer.formatHostPort("fd7a:115c:a1e0::1", 25565));
+    }
+
+    @Test
+    void tailscaleAddressMatcherDetectsTailnetHosts() {
+        assertTrue(TailscaleAddressMatcher.isTailscaleHost("100.64.0.1", java.util.List.of()));
+        assertTrue(TailscaleAddressMatcher.isTailscaleHost("100.127.255.254", java.util.List.of()));
+        assertTrue(TailscaleAddressMatcher.isTailscaleHost("fd7a:115c:a1e0::1234", java.util.List.of()));
+        assertTrue(TailscaleAddressMatcher.isTailscaleHost("smp.tail1234.ts.net", java.util.List.of()));
+        assertFalse(TailscaleAddressMatcher.isTailscaleHost("100.63.0.1", java.util.List.of()));
+        assertFalse(TailscaleAddressMatcher.isTailscaleHost("100.128.0.1", java.util.List.of()));
+        assertFalse(TailscaleAddressMatcher.isTailscaleHost("127.0.0.1", java.util.List.of()));
+        assertFalse(TailscaleAddressMatcher.isTailscaleHost("mc.hypixel.net", java.util.List.of()));
     }
 }

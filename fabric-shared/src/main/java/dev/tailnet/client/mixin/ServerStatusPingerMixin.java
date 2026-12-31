@@ -5,13 +5,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import dev.tailnet.client.TailnetClientMod;
-import dev.tailnet.client.gui.TailscaleServerData;
-import dev.tailnet.core.TailnetService.ServerTarget;
-import dev.tailnet.core.slp.MinecraftSlpPinger.PingResult;
+import dev.tailnet.core.TailnetService;
+import dev.tailnet.core.ipc.TailnetStatus.PeerInfo;
+import dev.tailnet.core.platform.TailscaleAddressMatcher;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.ServerStatusPinger;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.chat.MutableComponent;
@@ -23,56 +24,65 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
- * Intercepts vanilla SLP pings for {@link TailscaleServerData} entries and routes them
- * through Tailnet's embedded Go {@code tsnet} tunnel instead of the OS network stack.
+ * Intercepts SLP pings for ANY Tailscale IP / *.ts.net / known peer when embedded
+ * Tailnet is running, routing them over tsnet so standard vanilla servers.dat entries
+ * display live MOTD, server icons, player counts, and optional dark-gray key expiry.
  */
 @Mixin(ServerStatusPinger.class)
 public abstract class ServerStatusPingerMixin {
     @Inject(method = "pingServer", at = @At("HEAD"), cancellable = true)
-    private void tailnet$pingTailscaleServer(ServerData serverData,
-                                             Runnable onPersistentDataChanged,
-                                             Runnable onStatusChanged,
-                                             EventLoopGroupHolder eventLoopGroupHolder,
-                                             CallbackInfo ci) {
-        if (!(serverData instanceof TailscaleServerData tsd)) {
+    private void tailnet$pingTailscaleHost(ServerData serverData,
+                                           Runnable onPersistentDataChanged,
+                                           Runnable onStatusChanged,
+                                           EventLoopGroupHolder eventLoopGroupHolder,
+                                           CallbackInfo ci) {
+        TailnetService service = TailnetClientMod.service();
+        if (!service.getSnapshot().isRunning() || serverData.ip == null || serverData.ip.isBlank()) {
+            return;
+        }
+        ServerAddress addr = ServerAddress.parseString(serverData.ip);
+        String host = addr.getHost();
+        if (!TailscaleAddressMatcher.isTailscaleHost(host, service.getPeers())) {
             return;
         }
         ci.cancel();
 
-        ServerTarget target = tsd.target();
-        if (!target.online()) {
-            tailnet$applyOffline(tsd, target, onStatusChanged);
+        PeerInfo peer = service.findPeerByHost(host);
+        String expiryText = peer != null ? peer.formatExpiryText(Instant.now().getEpochSecond()) : "";
+        if (peer != null && !peer.online()) {
+            tailnet$applyOffline(serverData, expiryText, onStatusChanged);
             return;
         }
 
-        tsd.setState(ServerData.State.PINGING);
-        tsd.motd = Component.translatable("multiplayer.status.pinging");
-        tsd.status = tailnet$expiryOnly(target.expiryText());
+        serverData.setState(ServerData.State.PINGING);
+        serverData.motd = Component.translatable("multiplayer.status.pinging");
+        serverData.status = tailnet$expiryOnly(expiryText);
         onStatusChanged.run();
 
         Minecraft mc = Minecraft.getInstance();
-        TailnetClientMod.service().pingTargetAsync(target, result -> mc.execute(() -> {
+        service.pingHostAsync(host, addr.getPort(), result -> mc.execute(() -> {
             if (result == null || !result.online()) {
-                tailnet$applyOffline(tsd, target, onStatusChanged);
+                tailnet$applyOffline(serverData, expiryText, onStatusChanged);
                 return;
             }
-            tsd.setState(ServerData.State.SUCCESSFUL);
-            tsd.ping = result.latencyMs();
-            tsd.protocol = result.protocolVersion();
-            tsd.version = Component.literal(result.version());
-            tsd.players = new ServerStatus.Players(result.playersMax(), result.playersOnline(), List.of());
-            tsd.motd = tailnet$parseMotd(result.descriptionJson(), result.motd());
-            tsd.status = tailnet$buildStatus(result.playersOnline(), result.playersMax(), target.expiryText());
+            serverData.setState(ServerData.State.SUCCESSFUL);
+            serverData.ping = result.latencyMs();
+            serverData.protocol = result.protocolVersion();
+            serverData.version = Component.literal(result.version());
+            serverData.players = new ServerStatus.Players(result.playersMax(), result.playersOnline(), List.of());
+            serverData.motd = tailnet$parseMotd(result.descriptionJson(), result.motd());
+            serverData.status = tailnet$buildStatus(result.playersOnline(), result.playersMax(), expiryText);
 
             byte[] icon = result.iconBytes();
             if (icon != null && icon.length > 0) {
                 try {
-                    tsd.setIconBytes(ServerData.validateIcon(icon));
+                    serverData.setIconBytes(ServerData.validateIcon(icon));
                 } catch (Exception ignored) {
-                    tsd.setIconBytes(null);
+                    serverData.setIconBytes(null);
                 }
             }
             onPersistentDataChanged.run();
@@ -81,11 +91,11 @@ public abstract class ServerStatusPingerMixin {
     }
 
     @Unique
-    private static void tailnet$applyOffline(TailscaleServerData tsd, ServerTarget target, Runnable onStatusChanged) {
-        tsd.setState(ServerData.State.UNREACHABLE);
-        tsd.ping = -1L;
-        tsd.motd = Component.translatable("multiplayer.status.cannot_connect").withStyle(ChatFormatting.DARK_RED);
-        tsd.status = tailnet$expiryOnly(target.expiryText());
+    private static void tailnet$applyOffline(ServerData serverData, String expiryText, Runnable onStatusChanged) {
+        serverData.setState(ServerData.State.UNREACHABLE);
+        serverData.ping = -1L;
+        serverData.motd = Component.translatable("multiplayer.status.cannot_connect").withStyle(ChatFormatting.DARK_RED);
+        serverData.status = tailnet$expiryOnly(expiryText);
         onStatusChanged.run();
     }
 

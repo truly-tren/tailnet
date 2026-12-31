@@ -607,6 +607,68 @@ public final class TailnetService implements Closeable {
         saveConfig();
     }
 
+    public void pingHostAsync(String host, int port, Consumer<PingResult> callback) {
+        if (host == null || host.isBlank()) {
+            return;
+        }
+        HelperClient h = helper;
+        if (h == null || !snapshot.isRunning()) {
+            if (callback != null) callback.accept(PingResult.offline("Offline"));
+            return;
+        }
+        String key = host.toLowerCase() + ":" + port;
+        TunnelDialer dialer = h.dialer();
+        ioPool.execute(() -> {
+            PingResult result = MinecraftSlpPinger.ping(dialer, host, port);
+            pingCache.put(key, result);
+            if (callback != null) callback.accept(result);
+        });
+    }
+
+    public ActiveTunnelSession.Session openGameTunnel(String host, int port) throws IOException {
+        HelperClient h = helper;
+        if (h == null || !snapshot.isRunning()) {
+            throw new IOException("Tailnet is not connected");
+        }
+        String profileId = config.getActiveProfile().getId();
+        String nodeId = "manual:" + host.trim().toLowerCase();
+        for (PeerInfo p : snapshot.peers()) {
+            if (host.equalsIgnoreCase(p.preferredAddress())
+                    || host.equalsIgnoreCase(p.dnsName())
+                    || host.equalsIgnoreCase(p.hostName())
+                    || (p.ips() != null && p.ips().stream().anyMatch(ip -> ip.equalsIgnoreCase(host)))) {
+                nodeId = p.id();
+                break;
+            }
+        }
+        TunnelDialer dialer = h.dialer();
+        LocalTcpProxy proxy = new LocalTcpProxy(dialer, host, port);
+        ActiveTunnelSession.Session session = new ActiveTunnelSession.Session(
+                profileId, nodeId, host, port, proxy, dialer
+        );
+        ActiveTunnelSession.set(session);
+        return session;
+    }
+
+    public PeerInfo findPeerByHost(String host) {
+        if (host == null || host.isBlank()) return null;
+        String clean = host.trim();
+        if (clean.startsWith("[") && clean.endsWith("]")) {
+            clean = clean.substring(1, clean.length() - 1);
+        }
+        for (PeerInfo p : snapshot.peers()) {
+            if (p == null) continue;
+            if (p.ips() != null) {
+                for (String ip : p.ips()) {
+                    if (ip != null && ip.equalsIgnoreCase(clean)) return p;
+                }
+            }
+            if (p.dnsName() != null && !p.dnsName().isBlank() && p.dnsName().equalsIgnoreCase(clean)) return p;
+            if (p.hostName() != null && !p.hostName().isBlank() && p.hostName().equalsIgnoreCase(clean)) return p;
+        }
+        return null;
+    }
+
     public ActiveTunnelSession.Session openGameTunnel(ServerTarget target) throws IOException {
         HelperClient h = helper;
         if (h == null || !snapshot.isRunning()) {
