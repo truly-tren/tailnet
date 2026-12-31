@@ -1,8 +1,13 @@
 {
-  "tailnet.title.button": "Tailnet",
-  "tailnet.screen.title": "Tailnet Servers",
-  "tailnet.settings.title": "Tailnet Settings",
-  "tailnet.profile.edit.title": "Edit Tailnet Profile",
-  "tailnet.add_port.title": "Add Server / Custom Port",
-  "tailnet.authkey.title": "Sign In With Auth Key"
+  "tailnet.multiplayer.button": "Tailscale Servers",
+  "tailnet.screen.title": "Tailscale Servers",
+  "tailnet.settings.title": "Tailscale Profiles",
+  "tailnet.profile.edit.title": "Edit Tailscale Profile",
+  "tailnet.add_port.title": "Add Custom Server Port",
+  "tailnet.authkey.title": "Enter Auth Key",
+  "tailnet.hidden.title": "Hidden Devices",
+  "tailnet.edit.title": "Edit Tailscale Server",
+  "tailnet.lan.toggle": "Tailscale",
+  "tailnet.section.header": "Tailscale Servers",
+  "tailnet.status.offline": "Offline"
 }

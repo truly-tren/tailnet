@@ -25,7 +25,6 @@ import java.util.zip.GZIPInputStream;
 /**
  * Extracts only the current OS/architecture's gzip-compressed Go tsnet helper
  * from the universal JAR once into the shared cache directory, verified by SHA-256.
- * Also supports an explicit external binary override for exotic CPU architectures.
  */
 public final class HelperExtractor {
     private static final String RESOURCE_ROOT = "/META-INF/tailnet-helper/";
@@ -78,24 +77,12 @@ public final class HelperExtractor {
         return new PlatformKey(goOs, goArch, "tailnet-helper-" + goOs + "-" + goArch + ext);
     }
 
-    public static Path resolveHelper(String externalOverridePath, Path cacheDir) throws IOException {
-        if (externalOverridePath != null && !externalOverridePath.isBlank()) {
-            Path external = Path.of(externalOverridePath.trim());
-            if (!Files.isRegularFile(external)) {
-                throw new IOException("Configured external helper binary not found: " + external);
-            }
-            if (!detectPlatform().isWindows() && !Files.isExecutable(external)) {
-                throw new IOException("Configured external helper binary is not executable: " + external);
-            }
-            return external;
-        }
-
+    public static Path resolveHelper(Path cacheDir) throws IOException {
         PlatformKey platform = detectPlatform();
         Map<String, String> manifest = readManifest();
         String expectedSha = manifest.get(platform.binaryName());
         if (expectedSha == null) {
-            throw new IOException("No bundled tailnet-helper binary for " + platform.os() + "/" + platform.arch()
-                    + ". Build tailnet-helper/ for this platform and set 'External helper path' in Tailnet Settings.");
+            throw new IOException("No bundled tailnet-helper binary for " + platform.os() + "/" + platform.arch() + ".");
         }
 
         Files.createDirectories(cacheDir);

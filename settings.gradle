@@ -15,5 +15,4 @@ pluginManagement {
 rootProject.name = 'tailnet'
 
 include 'tailnet-core'
-include 'fabric-26.3'
 include 'fabric-26.4.1'

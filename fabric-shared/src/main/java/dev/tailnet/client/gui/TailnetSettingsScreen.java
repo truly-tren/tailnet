@@ -7,22 +7,20 @@ import dev.tailnet.core.config.TailnetConfig;
 import dev.tailnet.core.config.TailnetProfile;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
 
 /**
- * Mod Menu & Tailnet Settings screen for managing multiple accounts/profiles
- * (one active profile at a time), auth/logout, and optional external helper path.
+ * Vanilla-styled profile management screen (one active profile at a time).
  */
 public final class TailnetSettingsScreen extends VersionedScreen {
-    private static final int PROFILES_PER_PAGE = 4;
+    private static final int PROFILES_PER_PAGE = 5;
 
     private final Screen parent;
     private final TailnetService service;
-    private EditBox externalHelperBox;
     private int page = 0;
 
     public TailnetSettingsScreen(Screen parent) {
@@ -39,7 +37,7 @@ public final class TailnetSettingsScreen extends VersionedScreen {
         String activeId = cfg.getActiveProfileId();
 
         int centerX = this.width / 2;
-        int panelW = Math.min(380, this.width - 28);
+        int panelW = Math.min(360, this.width - 28);
         int left = centerX - panelW / 2;
         int right = left + panelW;
 
@@ -48,17 +46,17 @@ public final class TailnetSettingsScreen extends VersionedScreen {
 
         int start = page * PROFILES_PER_PAGE;
         int end = Math.min(profiles.size(), start + PROFILES_PER_PAGE);
-        int rowY = 40;
+        int rowY = 44;
 
         for (int i = start; i < end; i++) {
             TailnetProfile p = profiles.get(i);
             boolean active = p.getId().equals(activeId);
 
-            Button useBtn = Button.builder(Component.literal(active ? "Active" : "Switch"), b -> {
+            Button useBtn = Button.builder(Component.literal(active ? "Active" : "Use"), b -> {
                         service.switchProfile(p.getId());
-                        rebuildSafe();
+                        init();
                     })
-                    .bounds(right - 140, rowY, 50, 20)
+                    .bounds(right - 138, rowY, 46, 20)
                     .build();
             useBtn.active = !active;
             this.addRenderableWidget(useBtn);
@@ -68,7 +66,7 @@ public final class TailnetSettingsScreen extends VersionedScreen {
                             this.minecraft.gui.setScreen(new ProfileEditScreen(this, p, false));
                         }
                     })
-                    .bounds(right - 86, rowY, 40, 20)
+                    .bounds(right - 88, rowY, 40, 20)
                     .build());
 
             Button delBtn = Button.builder(Component.literal("Del"), b -> {
@@ -79,18 +77,18 @@ public final class TailnetSettingsScreen extends VersionedScreen {
                         } else {
                             service.saveConfig();
                         }
-                        rebuildSafe();
+                        init();
                     })
-                    .bounds(right - 42, rowY, 42, 20)
+                    .bounds(right - 44, rowY, 44, 20)
                     .build();
             delBtn.active = profiles.size() > 1;
             this.addRenderableWidget(delBtn);
 
-            rowY += 23;
+            rowY += 24;
         }
 
-        int controlsY = 136;
-        this.addRenderableWidget(Button.builder(Component.literal("+ Add Profile"), b -> {
+        int controlsY = this.height - 54;
+        this.addRenderableWidget(Button.builder(Component.literal("Add Profile"), b -> {
                     if (this.minecraft != null) {
                         TailnetProfile fresh = new TailnetProfile(
                                 null, "Account " + (profiles.size() + 1),
@@ -102,15 +100,15 @@ public final class TailnetSettingsScreen extends VersionedScreen {
                 .bounds(left, controlsY, 100, 20)
                 .build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("Log out active"), b -> service.logoutAsync())
-                .bounds(left + 106, controlsY, 106, 20)
+        this.addRenderableWidget(Button.builder(Component.literal("Log Out Active"), b -> service.logoutAsync())
+                .bounds(left + 104, controlsY, 108, 20)
                 .build());
 
         if (maxPage > 0) {
             Button prev = Button.builder(Component.literal("<"), b -> {
                         if (page > 0) {
                             page--;
-                            rebuildSafe();
+                            init();
                         }
                     })
                     .bounds(right - 52, controlsY, 24, 20)
@@ -121,7 +119,7 @@ public final class TailnetSettingsScreen extends VersionedScreen {
             Button next = Button.builder(Component.literal(">"), b -> {
                         if (page < maxPage) {
                             page++;
-                            rebuildSafe();
+                            init();
                         }
                     })
                     .bounds(right - 24, controlsY, 24, 20)
@@ -130,24 +128,9 @@ public final class TailnetSettingsScreen extends VersionedScreen {
             this.addRenderableWidget(next);
         }
 
-        externalHelperBox = new EditBox(this.font, left, controlsY + 34, panelW, 20,
-                Component.literal("External helper path"));
-        externalHelperBox.setMaxLength(260);
-        externalHelperBox.setHint(Component.literal("Optional: custom tailnet-helper binary (for other CPU arch)"));
-        externalHelperBox.setValue(cfg.getExternalHelperPath());
-        this.addRenderableWidget(externalHelperBox);
-
-        this.addRenderableWidget(Button.builder(Component.literal("Save & Done"), b -> {
-                    cfg.setExternalHelperPath(externalHelperBox.getValue());
-                    service.saveConfig();
-                    onClose();
-                })
-                .bounds(centerX - 64, this.height - 26, 128, 20)
+        this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> onClose())
+                .bounds(centerX - 100, this.height - 28, 200, 20)
                 .build());
-    }
-
-    private void rebuildSafe() {
-        init();
     }
 
     @Override
@@ -157,28 +140,23 @@ public final class TailnetSettingsScreen extends VersionedScreen {
         String activeId = cfg.getActiveProfileId();
 
         int centerX = this.width / 2;
-        int panelW = Math.min(380, this.width - 28);
+        int panelW = Math.min(360, this.width - 28);
         int left = centerX - panelW / 2;
 
-        graphics.centeredText(this.font, this.title, centerX, 14, 0xFFFFFFFF);
-        graphics.text(this.font, "Accounts / Profiles (one active at a time):", left, 28, 0xFFAAAAAA);
+        graphics.centeredText(this.font, this.title, centerX, 16, 0xFFFFFFFF);
+        graphics.text(this.font, "Profiles (one active at a time)", left, 30, 0xFFA0A0A0);
 
         int start = page * PROFILES_PER_PAGE;
         int end = Math.min(profiles.size(), start + PROFILES_PER_PAGE);
-        int rowY = 40;
+        int rowY = 44;
         for (int i = start; i < end; i++) {
             TailnetProfile p = profiles.get(i);
             boolean active = p.getId().equals(activeId);
             String label = p.getLabel() + " (" + p.getHostname() + ")";
             if (label.length() > 34) label = label.substring(0, 31) + "...";
             graphics.text(this.font, label, left, rowY + 6, active ? 0xFF55FF55 : 0xFFFFFFFF);
-            rowY += 23;
+            rowY += 24;
         }
-
-        graphics.text(this.font, "Advanced: external helper binary path (optional)", left, 160, 0xFFAAAAAA);
-        graphics.centeredText(this.font,
-                "Tip: disable key expiry in Tailscale Admin Console to prevent 180-day re-logins.",
-                centerX, this.height - 40, 0xFF888888);
     }
 
     @Override

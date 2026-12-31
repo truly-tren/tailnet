@@ -3,14 +3,14 @@ package dev.tailnet.client.compat;
 
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
-import dev.tailnet.client.gui.TailnetSettingsScreen;
+import dev.tailnet.client.gui.TailscaleServersScreen;
 
 /**
- * Optional Mod Menu integration opening the Tailnet Settings (multi-account & config) screen.
+ * Optional Mod Menu integration opening the Tailscale Servers screen.
  */
 public final class TailnetModMenuIntegration implements ModMenuApi {
     @Override
     public ConfigScreenFactory<?> getModConfigScreenFactory() {
-        return TailnetSettingsScreen::new;
+        return TailscaleServersScreen::new;
     }
 }

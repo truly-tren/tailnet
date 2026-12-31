@@ -9,11 +9,13 @@ import java.util.Optional;
  * Root persisted JSON configuration stored inside the shared OS Tailnet directory.
  */
 public final class TailnetConfig {
-    private int schemaVersion = 1;
+    private int schemaVersion = 2;
     private String activeProfileId = "";
-    private String externalHelperPath = "";
+    private boolean openToLanTailscale = false;
     private List<TailnetProfile> profiles = new ArrayList<>();
     private List<SavedDevice> savedDevices = new ArrayList<>();
+    private List<String> hiddenNodes = new ArrayList<>();
+    private List<ServerOverride> serverOverrides = new ArrayList<>();
 
     public TailnetConfig() {
     }
@@ -25,8 +27,11 @@ public final class TailnetConfig {
         if (savedDevices == null) {
             savedDevices = new ArrayList<>();
         }
-        if (externalHelperPath == null) {
-            externalHelperPath = "";
+        if (hiddenNodes == null) {
+            hiddenNodes = new ArrayList<>();
+        }
+        if (serverOverrides == null) {
+            serverOverrides = new ArrayList<>();
         }
         if (profiles.isEmpty()) {
             TailnetProfile initial = new TailnetProfile(
@@ -57,12 +62,12 @@ public final class TailnetConfig {
         this.activeProfileId = activeProfileId == null ? "" : activeProfileId;
     }
 
-    public String getExternalHelperPath() {
-        return externalHelperPath == null ? "" : externalHelperPath.trim();
+    public boolean isOpenToLanTailscale() {
+        return openToLanTailscale;
     }
 
-    public void setExternalHelperPath(String externalHelperPath) {
-        this.externalHelperPath = externalHelperPath == null ? "" : externalHelperPath.trim();
+    public void setOpenToLanTailscale(boolean openToLanTailscale) {
+        this.openToLanTailscale = openToLanTailscale;
     }
 
     public List<TailnetProfile> getProfiles() {
@@ -71,6 +76,61 @@ public final class TailnetConfig {
 
     public List<SavedDevice> getSavedDevices() {
         return savedDevices;
+    }
+
+    public List<String> getHiddenNodes() {
+        return hiddenNodes;
+    }
+
+    public List<ServerOverride> getServerOverrides() {
+        return serverOverrides;
+    }
+
+    public static String hiddenKey(String profileId, String nodeId) {
+        return (profileId == null ? "" : profileId) + "|" + (nodeId == null ? "" : nodeId);
+    }
+
+    public boolean isNodeHidden(String profileId, String nodeId) {
+        return hiddenNodes != null && hiddenNodes.contains(hiddenKey(profileId, nodeId));
+    }
+
+    public void setNodeHidden(String profileId, String nodeId, boolean hidden) {
+        if (hiddenNodes == null) {
+            hiddenNodes = new ArrayList<>();
+        }
+        String key = hiddenKey(profileId, nodeId);
+        if (hidden) {
+            if (!hiddenNodes.contains(key)) {
+                hiddenNodes.add(key);
+            }
+        } else {
+            hiddenNodes.remove(key);
+        }
+    }
+
+    public Optional<ServerOverride> findServerOverride(String profileId, String nodeId, int port) {
+        if (serverOverrides == null) {
+            return Optional.empty();
+        }
+        for (ServerOverride ov : serverOverrides) {
+            if (ov.matches(profileId, nodeId, port)) {
+                return Optional.of(ov);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public ServerOverride getOrCreateServerOverride(String profileId, String nodeId, int port) {
+        Optional<ServerOverride> existing = findServerOverride(profileId, nodeId, port);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        ServerOverride created = new ServerOverride(profileId, nodeId, port, "", ServerOverride.PackPolicy.PROMPT);
+        if (serverOverrides == null) {
+            serverOverrides = new ArrayList<>();
+        }
+        serverOverrides.add(created);
+        return created;
     }
 
     public Optional<TailnetProfile> findProfile(String id) {
