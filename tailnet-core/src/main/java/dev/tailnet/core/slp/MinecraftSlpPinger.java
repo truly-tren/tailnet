@@ -14,16 +14,18 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 /**
  * Pure-Java Minecraft Server List Ping (SLP) client routed directly through
  * tailnet-helper's TCP tunnel. Works for modern Java Edition versions (including
- * 26.3 and 26.4.1) without touching Minecraft's client network stack.
+ * 26.4.1) without touching Minecraft's client network stack.
  */
 public final class MinecraftSlpPinger {
     private static final int TIMEOUT_MS = 2_500;
-    private static final int PROTOCOL_PROBE = 770;
-    private static final int MAX_STATUS_BYTES = 256 * 1024;
+    private static final int PROTOCOL_PROBE = 775;
+    private static final int MAX_STATUS_BYTES = 512 * 1024;
+    private static final String FAVICON_PREFIX = "data:image/png;base64,";
 
     private MinecraftSlpPinger() {
     }
@@ -31,14 +33,17 @@ public final class MinecraftSlpPinger {
     public record PingResult(
             boolean online,
             String motd,
+            String descriptionJson,
             String version,
+            int protocolVersion,
             int playersOnline,
             int playersMax,
             long latencyMs,
+            byte[] iconBytes,
             String error
     ) {
         public static PingResult offline(String error) {
-            return new PingResult(false, "", "", 0, 0, -1, error == null ? "Offline" : error);
+            return new PingResult(false, "", "", "", -1, 0, 0, -1, null, error == null ? "Offline" : error);
         }
     }
 
@@ -108,10 +113,14 @@ public final class MinecraftSlpPinger {
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
 
         String version = "";
+        int protocol = -1;
         if (root.has("version") && root.get("version").isJsonObject()) {
             JsonObject v = root.getAsJsonObject("version");
-            if (v.has("name")) {
+            if (v.has("name") && v.get("name").isJsonPrimitive()) {
                 version = v.get("name").getAsString();
+            }
+            if (v.has("protocol") && v.get("protocol").isJsonPrimitive()) {
+                protocol = v.get("protocol").getAsInt();
             }
         }
 
@@ -124,10 +133,27 @@ public final class MinecraftSlpPinger {
         }
 
         String motd = "";
+        String descJson = "";
         if (root.has("description")) {
-            motd = flattenText(root.get("description")).replaceAll("\\s+", " ").trim();
+            JsonElement desc = root.get("description");
+            descJson = desc.toString();
+            motd = flattenText(desc).replaceAll("\\s+", " ").trim();
         }
-        return new PingResult(true, motd, version, online, max, latencyMs, "");
+
+        byte[] iconBytes = null;
+        if (root.has("favicon") && root.get("favicon").isJsonPrimitive()) {
+            String fav = root.get("favicon").getAsString().trim();
+            if (fav.startsWith(FAVICON_PREFIX)) {
+                try {
+                    String b64 = fav.substring(FAVICON_PREFIX.length()).replaceAll("\\s+", "");
+                    iconBytes = Base64.getDecoder().decode(b64);
+                } catch (IllegalArgumentException ignored) {
+                    iconBytes = null;
+                }
+            }
+        }
+
+        return new PingResult(true, motd, descJson, version, protocol, online, max, latencyMs, iconBytes, "");
     }
 
     private static String flattenText(JsonElement el) {

@@ -3,6 +3,7 @@ package dev.tailnet.core;
 
 import dev.tailnet.core.config.ConfigStore;
 import dev.tailnet.core.config.SavedDevice;
+import dev.tailnet.core.config.ServerOverride;
 import dev.tailnet.core.config.TailnetConfig;
 import dev.tailnet.core.config.TailnetProfile;
 import dev.tailnet.core.ipc.HelperClient;
@@ -24,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -41,10 +43,12 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Central coordinator for Tailnet profiles, sidecar lifecycle, OAuth/auth-key
- * authentication, key-expiry edge cases, saved device ports, and server probing.
+ * authentication, key-expiry edge cases, saved device ports, hidden devices,
+ * local server overrides, host TCP port exposure, and server probing.
  * Pure Java with no Minecraft dependencies.
  */
 public final class TailnetService implements Closeable {
@@ -55,17 +59,33 @@ public final class TailnetService implements Closeable {
             String profileId,
             String nodeId,
             String deviceLabel,
+            String displayName,
             String host,
             int port,
             boolean online,
             boolean direct,
             String relay,
             boolean customPort,
-            boolean savedManually
+            boolean savedManually,
+            String expiryText,
+            ServerOverride.PackPolicy packPolicy
     ) {
         public String key() {
             return nodeId + ":" + port;
         }
+
+        public String addressWithPort() {
+            return port == SavedDevice.DEFAULT_PORT ? host : TunnelDialer.formatHostPort(host, port);
+        }
+    }
+
+    public record HiddenDevice(
+            String profileId,
+            String nodeId,
+            String label,
+            String host,
+            boolean online
+    ) {
     }
 
     private final ConfigStore configStore;
@@ -75,6 +95,7 @@ public final class TailnetService implements Closeable {
     private final Map<String, PingResult> pingCache = new ConcurrentHashMap<>();
     private final AtomicBoolean connecting = new AtomicBoolean(false);
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    private final Map<Integer, String> exposedPorts = new ConcurrentHashMap<>();
 
     private volatile Snapshot snapshot = Snapshot.disconnected();
     private volatile String lastAuthUrl = "";
@@ -83,6 +104,7 @@ public final class TailnetService implements Closeable {
     private volatile ScheduledFuture<?> pollTask;
     private volatile ScheduledFuture<?> reconnectTask;
     private volatile int reconnectAttempt = 0;
+    private volatile Consumer<Snapshot> stateListener;
 
     public TailnetService(String defaultHostname) {
         this.configStore = new ConfigStore(TailnetPaths.configFile());
@@ -99,6 +121,10 @@ public final class TailnetService implements Closeable {
         });
     }
 
+    public void setStateListener(Consumer<Snapshot> listener) {
+        this.stateListener = listener;
+    }
+
     public TailnetConfig getConfig() {
         return config;
     }
@@ -113,6 +139,11 @@ public final class TailnetService implements Closeable {
 
     public String getLastAuthUrl() {
         return lastAuthUrl;
+    }
+
+    public String getSelfAddress() {
+        PeerInfo self = snapshot.self();
+        return self != null ? self.preferredAddress() : "";
     }
 
     public PingResult getPing(ServerTarget target) {
@@ -144,13 +175,13 @@ public final class TailnetService implements Closeable {
             Path lockFile = TailnetPaths.profileLockFile(profile.getId());
             Optional<ProfileLock> acquired = ProfileLock.tryAcquire(lockFile);
             if (acquired.isEmpty()) {
-                snapshot = Snapshot.locked("Profile '" + profile.getLabel() + "' is open in another Minecraft window");
+                applySnapshot(Snapshot.locked("Profile '" + profile.getLabel() + "' is open in another Minecraft window"));
                 return;
             }
             activeLock = acquired.get();
-            snapshot = new Snapshot(NodeState.STARTING, "Starting", "", false, "", null, List.of());
+            applySnapshot(new Snapshot(NodeState.STARTING, "Starting", "", false, "", null, List.of()));
 
-            Path binary = HelperExtractor.resolveHelper(config.getExternalHelperPath(), TailnetPaths.helperCacheDir());
+            Path binary = HelperExtractor.resolveHelper(TailnetPaths.helperCacheDir());
             HelperClient client = HelperClient.spawn(binary, new HelperListener());
             helper = client;
 
@@ -166,12 +197,13 @@ public final class TailnetService implements Closeable {
 
             startStatusPolling();
             if (initial.isRunning()) {
+                reapplyExposedPorts();
                 refreshStatusAndPingAsync();
             }
         } catch (IOException e) {
             LOG.warn("Failed to start Tailnet helper: {}", e.getMessage());
             disconnectInternal();
-            snapshot = Snapshot.error(e.getMessage());
+            applySnapshot(Snapshot.error(e.getMessage()));
             scheduleReconnectIfAllowed();
         } finally {
             connecting.set(false);
@@ -190,6 +222,10 @@ public final class TailnetService implements Closeable {
     }
 
     public void startBrowserLoginAsync() {
+        startBrowserLoginAsync(true);
+    }
+
+    public void startBrowserLoginAsync(boolean openBrowser) {
         ioPool.execute(() -> {
             try {
                 HelperClient h = helper;
@@ -206,14 +242,41 @@ public final class TailnetService implements Closeable {
                 }
                 if (url != null && !url.isBlank()) {
                     lastAuthUrl = url;
-                    BrowserLauncher.openHttpUrl(url);
+                    if (openBrowser) {
+                        BrowserLauncher.openHttpUrl(url);
+                    }
                 }
                 refreshStatusBlocking();
             } catch (IOException e) {
                 LOG.warn("Interactive login failed: {}", e.getMessage());
-                snapshot = Snapshot.error("Login failed: " + e.getMessage());
+                applySnapshot(Snapshot.error("Login failed: " + e.getMessage()));
             }
         });
+    }
+
+    public String requestAuthUrlBlocking() {
+        try {
+            HelperClient h = helper;
+            if (h == null) {
+                connectActiveProfileBlocking();
+                h = helper;
+            }
+            if (h == null) {
+                return "";
+            }
+            String url = lastAuthUrl;
+            if (url == null || url.isBlank() || snapshot.state() == NodeState.EXPIRED) {
+                url = h.loginInteractive();
+                if (url != null && !url.isBlank()) {
+                    lastAuthUrl = url;
+                }
+            }
+            refreshStatusBlocking();
+            return lastAuthUrl;
+        } catch (IOException e) {
+            LOG.warn("Failed to obtain login URL: {}", e.getMessage());
+            return "";
+        }
     }
 
     public void submitAuthKeyAsync(String authKey, boolean persistInProfile) {
@@ -237,7 +300,7 @@ public final class TailnetService implements Closeable {
                 }
             } catch (IOException e) {
                 LOG.warn("Auth key login failed: {}", e.getMessage());
-                snapshot = Snapshot.error("Auth key failed: " + e.getMessage());
+                applySnapshot(Snapshot.error("Auth key failed: " + e.getMessage()));
             }
         });
     }
@@ -262,6 +325,52 @@ public final class TailnetService implements Closeable {
         });
     }
 
+    public void exposeServerPortAsync(int listenPort, String targetAddr) {
+        exposedPorts.put(listenPort, targetAddr);
+        ioPool.execute(() -> {
+            HelperClient h = helper;
+            if (h == null) {
+                connectActiveProfileBlocking();
+                h = helper;
+            }
+            if (h == null || !snapshot.isRunning()) {
+                return;
+            }
+            try {
+                h.exposeTcp(listenPort, targetAddr);
+                LOG.info("Exposing Tailscale TCP port {} -> {}", listenPort, targetAddr);
+            } catch (IOException e) {
+                LOG.warn("Failed to expose Tailscale port {}: {}", listenPort, e.getMessage());
+            }
+        });
+    }
+
+    public void unexposeServerPortAsync(int listenPort) {
+        exposedPorts.remove(listenPort);
+        ioPool.execute(() -> {
+            HelperClient h = helper;
+            if (h == null) return;
+            try {
+                h.unexposeTcp(listenPort);
+            } catch (IOException e) {
+                LOG.debug("Failed to unexpose Tailscale port {}: {}", listenPort, e.getMessage());
+            }
+        });
+    }
+
+    private void reapplyExposedPorts() {
+        HelperClient h = helper;
+        if (h == null || exposedPorts.isEmpty()) return;
+        for (Map.Entry<Integer, String> entry : exposedPorts.entrySet()) {
+            try {
+                h.exposeTcp(entry.getKey(), entry.getValue());
+                LOG.info("Re-exposed Tailscale TCP port {} -> {}", entry.getKey(), entry.getValue());
+            } catch (IOException e) {
+                LOG.warn("Failed to re-expose Tailscale port {}: {}", entry.getKey(), e.getMessage());
+            }
+        }
+    }
+
     public void refreshStatusAndPingAsync() {
         ioPool.execute(() -> {
             refreshStatusBlocking();
@@ -273,7 +382,7 @@ public final class TailnetService implements Closeable {
             TunnelDialer dialer = h.dialer();
             for (ServerTarget target : buildServerTargets()) {
                 if (!target.online()) {
-                    pingCache.put(target.key(), PingResult.offline("Peer offline"));
+                    pingCache.put(target.key(), PingResult.offline("Offline"));
                     continue;
                 }
                 ioPool.execute(() -> {
@@ -296,11 +405,12 @@ public final class TailnetService implements Closeable {
     }
 
     /**
-     * Merges live online/visible tailnet peers (default port 25565) with locally saved
-     * custom ports per (activeProfile, nodeId).
+     * Merges visible tailnet peers with locally saved custom ports, applying ACL port rules,
+     * local edit overrides (name defaulting to peer IPv4, resource pack policy), and hiding rules.
      */
     public List<ServerTarget> buildServerTargets() {
         String profileId = config.getActiveProfile().getId();
+        long nowEpoch = Instant.now().getEpochSecond();
         Map<String, PeerInfo> liveById = new LinkedHashMap<>();
         for (PeerInfo p : snapshot.peers()) {
             liveById.put(p.id(), p);
@@ -312,29 +422,42 @@ public final class TailnetService implements Closeable {
         List<PeerInfo> sortedPeers = new ArrayList<>(liveById.values());
         sortedPeers.sort(Comparator
                 .comparing(PeerInfo::online).reversed()
-                .thenComparing(PeerInfo::displayName, String.CASE_INSENSITIVE_ORDER));
+                .thenComparing(PeerInfo::preferredAddress, String.CASE_INSENSITIVE_ORDER));
 
         for (PeerInfo peer : sortedPeers) {
             handledNodeIds.add(peer.id());
+            if (config.isNodeHidden(profileId, peer.id())) {
+                continue;
+            }
             String host = peer.preferredAddress();
             Optional<SavedDevice> savedOpt = config.findSavedDevice(profileId, peer.id());
-            Set<Integer> ports = new LinkedHashSet<>();
-            ports.add(SavedDevice.DEFAULT_PORT);
-            if (savedOpt.isPresent()) {
-                ports.addAll(savedOpt.get().getPorts());
-            }
+            Set<Integer> ports = resolveVisiblePorts(peer, savedOpt);
+            String expiryText = peer.formatExpiryText(nowEpoch);
+
             for (int port : ports) {
+                Optional<ServerOverride> ov = config.findServerOverride(profileId, peer.id(), port);
+                String defaultName = port == SavedDevice.DEFAULT_PORT
+                        ? host
+                        : TunnelDialer.formatHostPort(host, port);
+                String displayName = ov.map(ServerOverride::getCustomName)
+                        .filter(s -> !s.isBlank())
+                        .orElse(defaultName);
+                ServerOverride.PackPolicy packPolicy = ov.map(ServerOverride::getPackPolicy)
+                        .orElse(ServerOverride.PackPolicy.PROMPT);
                 result.add(new ServerTarget(
                         profileId,
                         peer.id(),
                         savedOpt.map(SavedDevice::getLabel).orElse(peer.displayName()),
+                        displayName,
                         host,
                         port,
                         peer.online(),
                         peer.direct(),
                         peer.relay(),
                         port != SavedDevice.DEFAULT_PORT,
-                        false
+                        false,
+                        expiryText,
+                        packPolicy
                 ));
             }
         }
@@ -343,22 +466,95 @@ public final class TailnetService implements Closeable {
             if (!profileId.equals(dev.getProfileId()) || handledNodeIds.contains(dev.getNodeId())) {
                 continue;
             }
+            if (config.isNodeHidden(profileId, dev.getNodeId())) {
+                continue;
+            }
+            String host = dev.getHost();
             for (int port : dev.getPorts()) {
+                Optional<ServerOverride> ov = config.findServerOverride(profileId, dev.getNodeId(), port);
+                String defaultName = port == SavedDevice.DEFAULT_PORT
+                        ? host
+                        : TunnelDialer.formatHostPort(host, port);
+                String displayName = ov.map(ServerOverride::getCustomName)
+                        .filter(s -> !s.isBlank())
+                        .orElse(defaultName);
+                ServerOverride.PackPolicy packPolicy = ov.map(ServerOverride::getPackPolicy)
+                        .orElse(ServerOverride.PackPolicy.PROMPT);
                 result.add(new ServerTarget(
                         profileId,
                         dev.getNodeId(),
                         dev.getLabel(),
-                        dev.getHost(),
+                        displayName,
+                        host,
                         port,
                         snapshot.isRunning(),
                         false,
                         "",
                         port != SavedDevice.DEFAULT_PORT,
-                        true
+                        true,
+                        "",
+                        packPolicy
                 ));
             }
         }
         return result;
+    }
+
+    private static Set<Integer> resolveVisiblePorts(PeerInfo peer, Optional<SavedDevice> savedOpt) {
+        Set<Integer> ports = new LinkedHashSet<>();
+        if (!peer.allPortsAllowed() && peer.allowedTcpPorts() != null && !peer.allowedTcpPorts().isEmpty()) {
+            for (int p : peer.allowedTcpPorts()) {
+                if (SavedDevice.isValidPort(p)) {
+                    ports.add(p);
+                }
+            }
+        }
+        if (ports.isEmpty()) {
+            ports.add(SavedDevice.DEFAULT_PORT);
+        }
+        if (savedOpt.isPresent()) {
+            ports.addAll(savedOpt.get().getPorts());
+        }
+        return ports;
+    }
+
+    public List<HiddenDevice> buildHiddenDevices() {
+        String profileId = config.getActiveProfile().getId();
+        String prefix = profileId + "|";
+        Map<String, PeerInfo> liveById = new LinkedHashMap<>();
+        for (PeerInfo p : snapshot.peers()) {
+            liveById.put(p.id(), p);
+        }
+
+        List<HiddenDevice> hidden = new ArrayList<>();
+        for (String key : config.getHiddenNodes()) {
+            if (!key.startsWith(prefix)) continue;
+            String nodeId = key.substring(prefix.length());
+            PeerInfo peer = liveById.get(nodeId);
+            if (peer != null) {
+                hidden.add(new HiddenDevice(profileId, nodeId, peer.displayName(), peer.preferredAddress(), peer.online()));
+            } else {
+                Optional<SavedDevice> saved = config.findSavedDevice(profileId, nodeId);
+                String label = saved.map(SavedDevice::getLabel).orElse(nodeId);
+                String host = saved.map(SavedDevice::getHost).orElse(nodeId);
+                hidden.add(new HiddenDevice(profileId, nodeId, label, host, false));
+            }
+        }
+        hidden.sort(Comparator.comparing(HiddenDevice::host, String.CASE_INSENSITIVE_ORDER));
+        return hidden;
+    }
+
+    public void setNodeHidden(String profileId, String nodeId, boolean hidden) {
+        config.setNodeHidden(profileId, nodeId, hidden);
+        saveConfig();
+    }
+
+    public void saveServerOverride(String profileId, String nodeId, int port,
+                                   String customName, ServerOverride.PackPolicy packPolicy) {
+        ServerOverride ov = config.getOrCreateServerOverride(profileId, nodeId, port);
+        ov.setCustomName(customName);
+        ov.setPackPolicy(packPolicy);
+        saveConfig();
     }
 
     public void addOrSavePort(String nodeId, String label, String host, int port) {
@@ -415,6 +611,7 @@ public final class TailnetService implements Closeable {
     }
 
     private void applySnapshot(Snapshot next) {
+        NodeState prevState = this.snapshot.state();
         this.snapshot = next;
         if (next.authUrl() != null && !next.authUrl().isBlank()) {
             this.lastAuthUrl = next.authUrl();
@@ -423,6 +620,13 @@ public final class TailnetService implements Closeable {
             this.lastAuthUrl = "";
             this.reconnectAttempt = 0;
             cancelReconnect();
+            if (prevState != NodeState.RUNNING) {
+                ioPool.execute(this::reapplyExposedPorts);
+            }
+        }
+        Consumer<Snapshot> cb = this.stateListener;
+        if (cb != null) {
+            cb.accept(next);
         }
     }
 
@@ -497,12 +701,15 @@ public final class TailnetService implements Closeable {
                 lastAuthUrl = "";
                 reconnectAttempt = 0;
                 cancelReconnect();
+                ioPool.execute(TailnetService.this::reapplyExposedPorts);
                 refreshStatusAndPingAsync();
+                Snapshot prev = snapshot;
+                applySnapshot(new Snapshot(state, state.name(), "", false, "", prev.self(), prev.peers()));
             } else {
                 Snapshot prev = snapshot;
-                snapshot = new Snapshot(state, state.name(), lastAuthUrl, expired,
+                applySnapshot(new Snapshot(state, state.name(), lastAuthUrl, expired,
                         expired ? "Tailscale session expired — please sign in again" : "",
-                        prev.self(), prev.peers());
+                        prev.self(), prev.peers()));
             }
         }
 
@@ -510,6 +717,12 @@ public final class TailnetService implements Closeable {
         public void onAuthUrl(String authUrl) {
             if (authUrl != null && !authUrl.isBlank()) {
                 lastAuthUrl = authUrl;
+                Consumer<Snapshot> cb = stateListener;
+                if (cb != null) {
+                    Snapshot prev = snapshot;
+                    cb.accept(new Snapshot(prev.state(), prev.backendState(), authUrl, prev.expired(),
+                            prev.errorMessage(), prev.self(), prev.peers()));
+                }
             }
         }
 
@@ -522,7 +735,7 @@ public final class TailnetService implements Closeable {
         public void onExit() {
             if (!shuttingDown.get()) {
                 disconnectInternal();
-                snapshot = Snapshot.disconnected();
+                applySnapshot(Snapshot.disconnected());
                 scheduleReconnectIfAllowed();
             }
         }
