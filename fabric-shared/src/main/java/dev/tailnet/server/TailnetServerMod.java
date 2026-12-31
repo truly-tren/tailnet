@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package dev.tailnet.server;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.tailnet.core.TailnetService;
 import dev.tailnet.core.config.TailnetProfile;
 import dev.tailnet.core.ipc.TailnetStatus.NodeState;
@@ -10,8 +9,11 @@ import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.permissions.PermissionCheck;
+import net.minecraft.server.permissions.Permissions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,15 +34,19 @@ public final class TailnetServerMod implements DedicatedServerModInitializer {
     public void onInitializeServer() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 dispatcher.register(Commands.literal("authkey")
-                        .requires(src -> src.getPlayer() == null)
-                        .then(Commands.argument("key", StringArgumentType.greedyString())
+                        .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_OWNER)))
+                        .then(Commands.argument("key", StringArgument.greedyString())
                                 .executes(ctx -> {
+                                    if (ctx.getSource().getPlayer() != null) {
+                                        ctx.getSource().sendFailure(Component.literal("[Tailscale] Run /authkey from the server console only."));
+                                        return 0;
+                                    }
                                     TailnetService svc = service;
                                     if (svc == null) {
                                         ctx.getSource().sendFailure(Component.literal("[Tailscale] Service is not running."));
                                         return 0;
                                     }
-                                    String raw = StringArgumentType.getString(ctx, "key").trim();
+                                    String raw = StringArgument.getString(ctx, "key").trim();
                                     if (raw.startsWith("(") && raw.endsWith(")") && raw.length() > 2) {
                                         raw = raw.substring(1, raw.length() - 1).trim();
                                     }
