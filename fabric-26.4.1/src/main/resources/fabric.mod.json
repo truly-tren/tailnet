@@ -3,14 +3,17 @@
   "id": "tailnet",
   "version": "${version}",
   "name": "Tailnet",
-  "description": "Embedded Tailscale (tsnet) client for joining Tailscale-hosted Minecraft servers and Simple Voice Chat without installing the Tailscale desktop app.",
+  "description": "Embedded Tailscale (tsnet) client and server mod for joining and hosting Tailscale Minecraft servers and Simple Voice Chat without installing the Tailscale desktop app.",
   "authors": ["trulyn.hq"],
   "license": "AGPL-3.0-only",
   "icon": "assets/tailnet/icon.png",
-  "environment": "client",
+  "environment": "*",
   "entrypoints": {
     "client": [
       "dev.tailnet.client.TailnetClientMod"
+    ],
+    "server": [
+      "dev.tailnet.server.TailnetServerMod"
     ],
     "modmenu": [
       "dev.tailnet.client.compat.TailnetModMenuIntegration"

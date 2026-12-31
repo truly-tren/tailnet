@@ -3,7 +3,10 @@
   "package": "dev.tailnet.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "TitleScreenMixin"
+    "JoinMultiplayerScreenMixin",
+    "ServerSelectionListMixin",
+    "WorldOptionsScreenMixin",
+    "ChatScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1
